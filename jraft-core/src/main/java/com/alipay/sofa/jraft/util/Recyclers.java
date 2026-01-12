@@ -42,19 +42,22 @@ public abstract class Recyclers<T> {
     private static final int INITIAL_CAPACITY;
 
     static {
-        int maxCapacityPerThread = SystemPropertyUtil.getInt("jraft.recyclers.maxCapacityPerThread", DEFAULT_INITIAL_MAX_CAPACITY_PER_THREAD);
+        int maxCapacityPerThread = SystemPropertyUtil.getInt("jraft.recyclers.maxCapacityPerThread",
+                DEFAULT_INITIAL_MAX_CAPACITY_PER_THREAD);
         if (maxCapacityPerThread < 0) {
             maxCapacityPerThread = DEFAULT_INITIAL_MAX_CAPACITY_PER_THREAD;
         }
 
         MAX_CAPACITY_PER_THREAD = maxCapacityPerThread;
 
-        LOG.info("-Djraft.recyclers.maxCapacityPerThread: {}.", MAX_CAPACITY_PER_THREAD == 0 ? "disabled" : MAX_CAPACITY_PER_THREAD);
+        LOG.info("-Djraft.recyclers.maxCapacityPerThread: {}.",
+                MAX_CAPACITY_PER_THREAD == 0 ? "disabled" : MAX_CAPACITY_PER_THREAD);
 
         INITIAL_CAPACITY = Math.min(MAX_CAPACITY_PER_THREAD, 256);
     }
 
-    public static final Handle NOOP_HANDLE = new Handle() {};
+    public static final Handle NOOP_HANDLE = new Handle() {
+    };
 
     private final int maxCapacityPerThread;
     private final ThreadLocal<Stack<T>> threadLocal = new ThreadLocal<Stack<T>>() {
@@ -119,7 +122,8 @@ public abstract class Recyclers<T> {
         return threadLocal.get().size;
     }
 
-    public interface Handle {}
+    public interface Handle {
+    }
 
     static final class DefaultHandle implements Handle {
         private int lastRecycledId;
@@ -156,14 +160,18 @@ public abstract class Recyclers<T> {
         }
     }
 
-    private static final ThreadLocal<Map<Stack<?>, WeakOrderQueue>> delayedRecycled = ThreadLocal.withInitial(WeakHashMap::new);
+    private static final ThreadLocal<Map<Stack<?>, WeakOrderQueue>> delayedRecycled = ThreadLocal
+            .withInitial(WeakHashMap::new);
 
-    // a queue that makes only moderate guarantees about visibility: items are seen in the correct order,
-    // but we aren't absolutely guaranteed to ever see anything at all, thereby keeping the queue cheap to maintain
+    // a queue that makes only moderate guarantees about visibility: items are seen
+    // in the correct order,
+    // but we aren't absolutely guaranteed to ever see anything at all, thereby
+    // keeping the queue cheap to maintain
     private static final class WeakOrderQueue {
         private static final int LINK_CAPACITY = 16;
 
-        // Let Link extend AtomicInteger for intrinsics. The Link itself will be used as writerIndex.
+        // Let Link extend AtomicInteger for intrinsics. The Link itself will be used as
+        // writerIndex.
         @SuppressWarnings("serial")
         private static final class Link extends AtomicInteger {
             private final DefaultHandle[] elements = new DefaultHandle[LINK_CAPACITY];
@@ -203,8 +211,10 @@ public abstract class Recyclers<T> {
             }
             tail.elements[writeIndex] = handle;
             handle.stack = null;
-            // we lazy set to ensure that setting stack to null appears before we unnull it in the owning thread;
-            // this also means we guarantee visibility of an element in the queue if we see the index updated
+            // we lazy set to ensure that setting stack to null appears before we unnull it
+            // in the owning thread;
+            // this also means we guarantee visibility of an element in the queue if we see
+            // the index updated
             tail.lazySet(writeIndex + 1);
         }
 
@@ -212,7 +222,8 @@ public abstract class Recyclers<T> {
             return tail.readIndex != tail.get();
         }
 
-        // transfer as many items as we can from this queue to the stack, returning true if any were transferred
+        // transfer as many items as we can from this queue to the stack, returning true
+        // if any were transferred
         @SuppressWarnings("rawtypes")
         boolean transfer(Stack<?> dst) {
 
@@ -275,9 +286,12 @@ public abstract class Recyclers<T> {
 
     static final class Stack<T> {
 
-        // we keep a queue of per-thread queues, which is appended to once only, each time a new thread other
-        // than the stack owner recycles: when we run out of items in our stack we iterate this collection
-        // to scavenge those that can be reused. this permits us to incur minimal thread synchronisation whilst
+        // we keep a queue of per-thread queues, which is appended to once only, each
+        // time a new thread other
+        // than the stack owner recycles: when we run out of items in our stack we
+        // iterate this collection
+        // to scavenge those that can be reused. this permits us to incur minimal thread
+        // synchronisation whilst
         // still recycling all items.
         final Recyclers<T> parent;
         final Thread thread;
@@ -335,6 +349,15 @@ public abstract class Recyclers<T> {
                 return true;
             }
 
+            // 防止在tail时拿不到数据而重新分配内存,因此回到head再获取一下
+            if (scavengeSome()) {
+                if (SamplingUtil.sampling(0.01)) {
+                    LOG.info("{} scavengeSome",
+                            Thread.currentThread().getId() + "-" + Thread.currentThread().getName());
+                }
+                return true;
+            }
+
             // reset our scavenge cursor
             prev = null;
             cursor = head;
@@ -362,7 +385,8 @@ public abstract class Recyclers<T> {
                 if (cursor.owner.get() == null) {
                     // If the thread associated with the queue is gone, unlink it, after
                     // performing a volatile read to confirm there is no data left to collect.
-                    // We never unlink the first queue, as we don't want to synchronize on updating the head.
+                    // We never unlink the first queue, as we don't want to synchronize on updating
+                    // the head.
                     if (cursor.hasFinalData()) {
                         for (;;) {
                             if (cursor.transfer(this)) {

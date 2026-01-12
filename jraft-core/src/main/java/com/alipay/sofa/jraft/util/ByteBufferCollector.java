@@ -18,6 +18,9 @@ package com.alipay.sofa.jraft.util;
 
 import java.nio.ByteBuffer;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * A byte buffer collector that will expand automatically.
  *
@@ -25,9 +28,15 @@ import java.nio.ByteBuffer;
  */
 public final class ByteBufferCollector implements Recyclable {
 
-    private static final int MAX_CAPACITY_TO_RECYCLE = 4 * 1024 * 1024; // 4M
+    private static final Logger LOG = LoggerFactory.getLogger(ByteBufferCollector.class);
+    private static final int    MAX_CAPACITY_TO_RECYCLE;
 
-    private ByteBuffer       buffer;
+    static {
+        MAX_CAPACITY_TO_RECYCLE = SystemPropertyUtil.getInt("jraft.recyclers.maxCapacityToRecycle", 4 * 1024 * 1024);
+        LOG.info("-Djraft.recyclers.maxCapacityToRecycle: {}.", MAX_CAPACITY_TO_RECYCLE);
+    }
+
+    private ByteBuffer          buffer;
 
     public int capacity() {
         return this.buffer != null ? this.buffer.capacity() : 0;

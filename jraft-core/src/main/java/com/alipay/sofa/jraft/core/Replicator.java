@@ -78,60 +78,61 @@ import static com.codahale.metrics.MetricRegistry.name;
 
 /**
  * Replicator for replicating log entry from leader to followers.
+ * 
  * @author boyan (boyan@alibaba-inc.com)
  *
- * 2018-Apr-04 10:32:02 AM
+ *         2018-Apr-04 10:32:02 AM
  */
 @ThreadSafe
 public class Replicator implements ThreadId.OnError {
 
-    private static final Logger              LOG                    = LoggerFactory.getLogger(Replicator.class);
+    private static final Logger LOG = LoggerFactory.getLogger(Replicator.class);
 
-    private final RaftClientService          rpcService;
+    private final RaftClientService rpcService;
     // Next sending log index
-    private volatile long                    nextIndex;
-    private int                              consecutiveErrorTimes  = 0;
-    private boolean                          hasSucceeded;
-    private long                             timeoutNowIndex;
-    private volatile long                    lastRpcSendTimestamp;
-    private volatile long                    heartbeatCounter       = 0;
-    private volatile long                    probeCounter           = 0;
-    private volatile long                    appendEntriesCounter   = 0;
-    private volatile long                    installSnapshotCounter = 0;
-    private volatile long                    blockCounter           = 0;
-    protected Stat                           statInfo               = new Stat();
-    private ScheduledFuture<?>               blockTimer;
+    private volatile long nextIndex;
+    private int consecutiveErrorTimes = 0;
+    private boolean hasSucceeded;
+    private long timeoutNowIndex;
+    private volatile long lastRpcSendTimestamp;
+    private volatile long heartbeatCounter = 0;
+    private volatile long probeCounter = 0;
+    private volatile long appendEntriesCounter = 0;
+    private volatile long installSnapshotCounter = 0;
+    private volatile long blockCounter = 0;
+    protected Stat statInfo = new Stat();
+    private ScheduledFuture<?> blockTimer;
 
     // Cached the latest RPC in-flight request.
-    private Inflight                         rpcInFly;
+    private Inflight rpcInFly;
     // Heartbeat RPC future
-    private Future<Message>                  heartbeatInFly;
+    private Future<Message> heartbeatInFly;
     // Timeout request RPC future
-    private Future<Message>                  timeoutNowInFly;
+    private Future<Message> timeoutNowInFly;
     // In-flight RPC requests, FIFO queue
-    private final ArrayDeque<Inflight>       inflights              = new ArrayDeque<>();
+    private final ArrayDeque<Inflight> inflights = new ArrayDeque<>();
 
-    private long                             waitId                 = -1L;
-    protected ThreadId                       id;
-    private final ReplicatorOptions          options;
-    private final RaftOptions                raftOptions;
+    private long waitId = -1L;
+    protected ThreadId id;
+    private final ReplicatorOptions options;
+    private final RaftOptions raftOptions;
 
-    private ScheduledFuture<?>               heartbeatTimer;
-    private volatile SnapshotReader          reader;
-    private CatchUpClosure                   catchUpClosure;
-    private final Scheduler                  timerManager;
-    private final NodeMetrics                nodeMetrics;
-    private volatile State                   state;
+    private ScheduledFuture<?> heartbeatTimer;
+    private volatile SnapshotReader reader;
+    private CatchUpClosure catchUpClosure;
+    private final Scheduler timerManager;
+    private final NodeMetrics nodeMetrics;
+    private volatile State state;
 
     // Request sequence
-    private int                              reqSeq                 = 0;
+    private int reqSeq = 0;
     // Response sequence
-    private int                              requiredNextSeq        = 0;
+    private int requiredNextSeq = 0;
     // Replicator state reset version
-    private int                              version                = 0;
+    private int version = 0;
 
     // Pending response queue;
-    private final PriorityQueue<RpcResponse> pendingResponses       = new PriorityQueue<>(50);
+    private final PriorityQueue<RpcResponse> pendingResponses = new PriorityQueue<>(50);
 
     private final String metricName;
 
@@ -155,6 +156,7 @@ public class Replicator implements ThreadId.OnError {
 
     /**
      * Replicator internal state
+     * 
      * @author dennis
      *
      */
@@ -180,12 +182,13 @@ public class Replicator implements ThreadId.OnError {
 
     /**
      * Replicator metric set.
+     * 
      * @author dennis
      *
      */
     private static final class ReplicatorMetricSet implements MetricSet {
         private final ReplicatorOptions opts;
-        private final Replicator        r;
+        private final Replicator r;
 
         private ReplicatorMetricSet(final ReplicatorOptions opts, final Replicator r) {
             this.opts = opts;
@@ -196,7 +199,7 @@ public class Replicator implements ThreadId.OnError {
         public Map<String, Metric> getMetrics() {
             final Map<String, Metric> gauges = new HashMap<>();
             gauges.put("log-lags",
-                (Gauge<Long>) () -> this.opts.getLogManager().getLastLogIndex() - (this.r.nextIndex - 1));
+                    (Gauge<Long>) () -> this.opts.getLogManager().getLastLogIndex() - (this.r.nextIndex - 1));
             gauges.put("next-index", (Gauge<Long>) () -> this.r.nextIndex);
             gauges.put("heartbeat-times", (Gauge<Long>) () -> this.r.heartbeatCounter);
             gauges.put("install-snapshot-times", (Gauge<Long>) () -> this.r.installSnapshotCounter);
@@ -206,16 +209,17 @@ public class Replicator implements ThreadId.OnError {
             gauges.put("consecutive-error-times", (Gauge<Long>) () -> (long) this.r.consecutiveErrorTimes);
             gauges.put("state", (Gauge<Long>) () -> (long) this.r.state.ordinal());
             gauges.put("running-state", (Gauge<Long>) () -> (long) this.r.statInfo.runningState.ordinal());
-            gauges.put("locked", (Gauge<Long>) () ->  (null == this.r.id ? -1L : this.r.id.isLocked() ? 1L : 0L));
+            gauges.put("locked", (Gauge<Long>) () -> (null == this.r.id ? -1L : this.r.id.isLocked() ? 1L : 0L));
             return gauges;
         }
     }
 
     /**
      * Internal state
+     * 
      * @author boyan (boyan@alibaba-inc.com)
      *
-     * 2018-Apr-04 10:38:45 AM
+     *         2018-Apr-04 10:38:45 AM
      */
     enum RunningState {
         IDLE, // idle
@@ -227,49 +231,51 @@ public class Replicator implements ThreadId.OnError {
     enum ReplicatorEvent {
         CREATED, // created
         ERROR, // error
-        DESTROYED ,// destroyed
+        DESTROYED, // destroyed
         STATE_CHANGED; // state changed.
     }
 
     /**
      * User can implement the ReplicatorStateListener interface by themselves.
-     * So they can do some their own logic codes when replicator created, destroyed or had some errors.
+     * So they can do some their own logic codes when replicator created, destroyed
+     * or had some errors.
      *
      * @author zongtanghu
      *
-     * 2019-Aug-20 2:32:10 PM
+     *         2019-Aug-20 2:32:10 PM
      */
     public interface ReplicatorStateListener {
 
-      /**
-       * Represents state changes in the replicator.
-       * @author boyan(boyan@antfin.com)
-       *
-       */
-      enum ReplicatorState {
         /**
-         * The replicator is created.
+         * Represents state changes in the replicator.
+         * 
+         * @author boyan(boyan@antfin.com)
+         *
          */
-        CREATED,
-        /**
-         * The replicator is destroyed.
-         */
-        DESTROYED,
-        /**
-         * The replicator begins to doing it's job(replicating logs or installing snapshot).
-         */
-        ONLINE,
-        /**
-         * The replicaotr is suspended by raft error or lost connection.
-         */
-        OFFLINE
-      }
-
+        enum ReplicatorState {
+            /**
+             * The replicator is created.
+             */
+            CREATED,
+            /**
+             * The replicator is destroyed.
+             */
+            DESTROYED,
+            /**
+             * The replicator begins to doing it's job(replicating logs or installing
+             * snapshot).
+             */
+            ONLINE,
+            /**
+             * The replicaotr is suspended by raft error or lost connection.
+             */
+            OFFLINE
+        }
 
         /**
          * Called when this replicator has been created.
          *
-         * @param peer   replicator related peerId
+         * @param peer replicator related peerId
          */
         void onCreated(final PeerId peer);
 
@@ -284,33 +290,36 @@ public class Replicator implements ThreadId.OnError {
         /**
          * Called when this replicator has been destroyed.
          *
-         * @param peer   replicator related peerId
+         * @param peer replicator related peerId
          */
         void onDestroyed(final PeerId peer);
 
         /**
          * Called when the replicator state is changed. See {@link ReplicatorState}
-         * @param peer the replicator's peer id.
+         * 
+         * @param peer     the replicator's peer id.
          * @param newState the new replicator state.
          * @since 1.3.6
          */
-        default void stateChanged(final PeerId peer, final ReplicatorState newState) {}
+        default void stateChanged(final PeerId peer, final ReplicatorState newState) {
+        }
     }
 
     private static void notifyReplicatorStatusListener(final Replicator replicator, final ReplicatorEvent event,
-        final Status status) {
-      notifyReplicatorStatusListener(replicator, event, status, null);
+            final Status status) {
+        notifyReplicatorStatusListener(replicator, event, status, null);
     }
 
     /**
-     * Notify replicator event(such as created, error, destroyed) to replicatorStateListener which is implemented by users.
+     * Notify replicator event(such as created, error, destroyed) to
+     * replicatorStateListener which is implemented by users.
      *
      * @param replicator replicator object
      * @param event      replicator's state listener event type
      * @param status     replicator's error detailed status
      */
     private static void notifyReplicatorStatusListener(final Replicator replicator, final ReplicatorEvent event,
-                                                       final Status status, final ReplicatorState newState) {
+            final Status status, final ReplicatorState newState) {
         final ReplicatorOptions replicatorOpts = Requires.requireNonNull(replicator.getOpts(), "replicatorOptions");
         final Node node = Requires.requireNonNull(replicatorOpts.getNode(), "node");
         final PeerId peer = Requires.requireNonNull(replicatorOpts.getPeerId(), "peer");
@@ -322,7 +331,7 @@ public class Replicator implements ThreadId.OnError {
                 try {
                     switch (event) {
                         case CREATED:
-                            RpcUtils.runInThread(() ->  listener.onCreated(peer));
+                            RpcUtils.runInThread(() -> listener.onCreated(peer));
                             break;
                         case ERROR:
                             RpcUtils.runInThread(() -> listener.onError(peer, status));
@@ -331,7 +340,7 @@ public class Replicator implements ThreadId.OnError {
                             RpcUtils.runInThread(() -> listener.onDestroyed(peer));
                             break;
                         case STATE_CHANGED:
-                          RpcUtils.runInThread(() ->  listener.stateChanged(peer, newState));
+                            RpcUtils.runInThread(() -> listener.stateChanged(peer, newState));
                         default:
                             break;
                     }
@@ -343,7 +352,8 @@ public class Replicator implements ThreadId.OnError {
     }
 
     /**
-     * Notify replicator event(such as created, error, destroyed) to replicatorStateListener which is implemented by users for none status.
+     * Notify replicator event(such as created, error, destroyed) to
+     * replicatorStateListener which is implemented by users for none status.
      *
      * @param replicator replicator object
      * @param event      replicator's state listener event type
@@ -354,22 +364,23 @@ public class Replicator implements ThreadId.OnError {
 
     /**
      * Statistics structure
+     * 
      * @author boyan (boyan@alibaba-inc.com)
      *
-     * 2018-Apr-04 10:38:53 AM
+     *         2018-Apr-04 10:38:53 AM
      */
     static class Stat {
         RunningState runningState;
-        long         firstLogIndex;
-        long         lastLogIncluded;
-        long         lastLogIndex;
-        long         lastTermIncluded;
+        long firstLogIndex;
+        long lastLogIncluded;
+        long lastLogIndex;
+        long lastTermIncluded;
 
         @Override
         public String toString() {
             return "<running=" + this.runningState + ", firstLogIndex=" + this.firstLogIndex + ", lastLogIncluded="
-                   + this.lastLogIncluded + ", lastLogIndex=" + this.lastLogIndex + ", lastTermIncluded="
-                   + this.lastTermIncluded + ">";
+                    + this.lastLogIncluded + ", lastLogIndex=" + this.lastLogIndex + ", lastTermIncluded="
+                    + this.lastTermIncluded + ">";
         }
 
     }
@@ -382,24 +393,25 @@ public class Replicator implements ThreadId.OnError {
 
     /**
      * In-flight request.
+     * 
      * @author dennis
      *
      */
     static class Inflight {
         // In-flight request count
-        final int             count;
+        final int count;
         // Start log index
-        final long            startIndex;
+        final long startIndex;
         // Entries size in bytes
-        final int             size;
+        final int size;
         // RPC future
         final Future<Message> rpcFuture;
-        final RequestType     requestType;
+        final RequestType requestType;
         // Request sequence.
-        final int             seq;
+        final int seq;
 
         public Inflight(final RequestType requestType, final long startIndex, final int count, final int size,
-                        final int seq, final Future<Message> rpcFuture) {
+                final int seq, final Future<Message> rpcFuture) {
             super();
             this.seq = seq;
             this.requestType = requestType;
@@ -412,7 +424,7 @@ public class Replicator implements ThreadId.OnError {
         @Override
         public String toString() {
             return "Inflight [count=" + this.count + ", startIndex=" + this.startIndex + ", size=" + this.size
-                   + ", rpcFuture=" + this.rpcFuture + ", requestType=" + this.requestType + ", seq=" + this.seq + "]";
+                    + ", rpcFuture=" + this.rpcFuture + ", requestType=" + this.requestType + ", seq=" + this.seq + "]";
         }
 
         boolean isSendingLogEntries() {
@@ -422,19 +434,20 @@ public class Replicator implements ThreadId.OnError {
 
     /**
      * RPC response for AppendEntries/InstallSnapshot.
+     * 
      * @author dennis
      *
      */
     static class RpcResponse implements Comparable<RpcResponse> {
-        final Status      status;
-        final Message     request;
-        final Message     response;
-        final long        rpcSendTime;
-        final int         seq;
+        final Status status;
+        final Message request;
+        final Message response;
+        final long rpcSendTime;
+        final int seq;
         final RequestType requestType;
 
         public RpcResponse(final RequestType reqType, final int seq, final Status status, final Message request,
-                           final Message response, final long rpcSendTime) {
+                final Message response, final long rpcSendTime) {
             super();
             this.requestType = reqType;
             this.seq = seq;
@@ -447,8 +460,8 @@ public class Replicator implements ThreadId.OnError {
         @Override
         public String toString() {
             return "RpcResponse [status=" + this.status + ", request=" + this.request + ", response=" + this.response
-                   + ", rpcSendTime=" + this.rpcSendTime + ", seq=" + this.seq + ", requestType=" + this.requestType
-                   + "]";
+                    + ", rpcSendTime=" + this.rpcSendTime + ", seq=" + this.seq + ", requestType=" + this.requestType
+                    + "]";
         }
 
         /**
@@ -473,27 +486,27 @@ public class Replicator implements ThreadId.OnError {
         State oldState = this.state;
         this.state = state;
 
-        if(oldState != state) {
-          ReplicatorState newState = null;
-          switch(state) {
-            case Created:
-              newState = ReplicatorState.CREATED;
-              break;
-            case Replicate:
-            case Snapshot:
-              newState = ReplicatorState.ONLINE;
-              break;
-            case Probe:
-              newState = ReplicatorState.OFFLINE;
-              break;
-            case Destroyed:
-              newState = ReplicatorState.DESTROYED;
-              break;
-          }
+        if (oldState != state) {
+            ReplicatorState newState = null;
+            switch (state) {
+                case Created:
+                    newState = ReplicatorState.CREATED;
+                    break;
+                case Replicate:
+                case Snapshot:
+                    newState = ReplicatorState.ONLINE;
+                    break;
+                case Probe:
+                    newState = ReplicatorState.OFFLINE;
+                    break;
+                case Destroyed:
+                    newState = ReplicatorState.DESTROYED;
+                    break;
+            }
 
-          if(newState != null) {
-            notifyReplicatorStatusListener(this, ReplicatorEvent.STATE_CHANGED, null, newState);
-          }
+            if (newState != null) {
+                notifyReplicatorStatusListener(this, ReplicatorEvent.STATE_CHANGED, null, newState);
+            }
         }
     }
 
@@ -572,19 +585,21 @@ public class Replicator implements ThreadId.OnError {
 
     /**
      * Adds a in-flight request
-     * @param reqType   type of request
-     * @param count     count if request
-     * @param size      size in bytes
+     * 
+     * @param reqType type of request
+     * @param count   count if request
+     * @param size    size in bytes
      */
     private void addInflight(final RequestType reqType, final long startIndex, final int count, final int size,
-                             final int seq, final Future<Message> rpcInfly) {
+            final int seq, final Future<Message> rpcInfly) {
         this.rpcInFly = new Inflight(reqType, startIndex, count, size, seq, rpcInfly);
         this.inflights.add(this.rpcInFly);
         this.nodeMetrics.recordSize(name(this.metricName, "replicate-inflights-count"), this.inflights.size());
     }
 
     /**
-     * Returns the next in-flight sending index, return -1 when can't send more in-flight requests.
+     * Returns the next in-flight sending index, return -1 when can't send more
+     * in-flight requests.
      *
      * @return next in-flight sending index
      */
@@ -612,7 +627,7 @@ public class Replicator implements ThreadId.OnError {
         final long dueTime = startMs + this.options.getDynamicHeartBeatTimeoutMs();
         try {
             this.heartbeatTimer = this.timerManager.schedule(() -> onTimeout(this.id), dueTime - Utils.nowMs(),
-                TimeUnit.MILLISECONDS);
+                    TimeUnit.MILLISECONDS);
         } catch (final Exception e) {
             LOG.error("Replicator {} fail to schedule heartbeat timer ", this, e);
             onTimeout(this.id);
@@ -627,14 +642,15 @@ public class Replicator implements ThreadId.OnError {
         }
         boolean doUnlock = true;
         if (!this.rpcService.connect(this.options.getPeerId().getEndpoint())) {
-            LOG.error("Fail to check install snapshot connection to peer={}, give up to send install snapshot request, group id {}.",
+            LOG.error(
+                    "Fail to check install snapshot connection to peer={}, give up to send install snapshot request, group id {}.",
                     this.options.getPeerId().getEndpoint(), this.options.getGroupId());
             block(Utils.nowMs(), RaftError.EHOSTDOWN.getNumber());
             return;
         }
         try {
             Requires.requireTrue(this.reader == null,
-                "Replicator [%s, %s, %s] already has a snapshot reader, current state is %s",
+                    "Replicator [%s, %s, %s] already has a snapshot reader, current state is %s",
                     this.options.getGroupId(), this.options.getPeerId(), this.options.getReplicatorType(), getState());
             this.reader = this.options.getSnapshotStorage().open();
             if (this.reader == null) {
@@ -689,14 +705,14 @@ public class Replicator implements ThreadId.OnError {
             final int stateVersion = this.version;
             final int seq = getAndIncrementReqSeq();
             final Future<Message> rpcFuture = this.rpcService.installSnapshot(this.options.getPeerId().getEndpoint(),
-                request, new RpcResponseClosureAdapter<InstallSnapshotResponse>() {
+                    request, new RpcResponseClosureAdapter<InstallSnapshotResponse>() {
 
-                    @Override
-                    public void run(final Status status) {
-                        onRpcReturned(Replicator.this.id, RequestType.Snapshot, status, request, getResponse(), seq,
-                            stateVersion, monotonicSendTimeMs);
-                    }
-                });
+                        @Override
+                        public void run(final Status status) {
+                            onRpcReturned(Replicator.this.id, RequestType.Snapshot, status, request, getResponse(), seq,
+                                    stateVersion, monotonicSendTimeMs);
+                        }
+                    });
             addInflight(RequestType.Snapshot, this.nextIndex, 0, 0, seq, rpcFuture);
         } finally {
             if (doUnlock) {
@@ -707,23 +723,24 @@ public class Replicator implements ThreadId.OnError {
 
     @SuppressWarnings("unused")
     static boolean onInstallSnapshotReturned(final ThreadId id, final Replicator r, final Status status,
-                                             final InstallSnapshotRequest request,
-                                             final InstallSnapshotResponse response) {
+            final InstallSnapshotRequest request,
+            final InstallSnapshotResponse response) {
         boolean success = true;
         r.releaseReader();
         // noinspection ConstantConditions
         do {
             final StringBuilder sb = new StringBuilder("Node "). //
-                append(r.options.getGroupId()).append(":").append(r.options.getServerId()). //
-                append(" received InstallSnapshotResponse from ").append(r.options.getPeerId()). //
-                append(" lastIncludedIndex=").append(request.getMeta().getLastIncludedIndex()). //
-                append(" lastIncludedTerm=").append(request.getMeta().getLastIncludedTerm());
+                    append(r.options.getGroupId()).append(":").append(r.options.getServerId()). //
+                    append(" received InstallSnapshotResponse from ").append(r.options.getPeerId()). //
+                    append(" lastIncludedIndex=").append(request.getMeta().getLastIncludedIndex()). //
+                    append(" lastIncludedTerm=").append(request.getMeta().getLastIncludedTerm());
             if (!status.isOk()) {
                 sb.append(" error:").append(status);
                 LOG.info(sb.toString());
                 notifyReplicatorStatusListener(r, ReplicatorEvent.ERROR, status);
                 if ((r.consecutiveErrorTimes++) % 10 == 0) {
-                    LOG.warn("Fail to install snapshot at peer={}, error={}, group id={}", r.options.getPeerId(), status, r.options.getGroupId());
+                    LOG.warn("Fail to install snapshot at peer={}, error={}, group id={}", r.options.getPeerId(),
+                            status, r.options.getGroupId());
                 }
                 success = false;
                 break;
@@ -742,7 +759,7 @@ public class Replicator implements ThreadId.OnError {
         // We don't retry installing the snapshot explicitly.
         // id is unlock in sendEntries
         if (!success) {
-            //should reset states
+            // should reset states
             r.resetInflights();
             r.setState(State.Probe);
             r.block(Utils.nowMs(), status.getCode());
@@ -764,19 +781,21 @@ public class Replicator implements ThreadId.OnError {
 
     /**
      * Send probe or heartbeat request
+     * 
      * @param isHeartbeat      if current entries is heartbeat
      * @param heartBeatClosure heartbeat callback
      */
     @SuppressWarnings("NonAtomicOperationOnVolatileField")
     private void sendEmptyEntries(final boolean isHeartbeat,
-                                  final RpcResponseClosure<AppendEntriesResponse> heartBeatClosure) {
+            final RpcResponseClosure<AppendEntriesResponse> heartBeatClosure) {
         final AppendEntriesRequest.Builder rb = AppendEntriesRequest.newBuilder();
         if (!fillCommonFields(rb, this.nextIndex - 1, isHeartbeat)) {
             // id is unlock in installSnapshot
             installSnapshot();
             if (isHeartbeat && heartBeatClosure != null) {
                 RpcUtils.runClosureInThread(heartBeatClosure, new Status(RaftError.EAGAIN,
-                    "Fail to send heartbeat to peer %s, group %s", this.options.getPeerId(), this.options.getGroupId()));
+                        "Fail to send heartbeat to peer %s, group %s", this.options.getPeerId(),
+                        this.options.getGroupId()));
             }
             return;
         }
@@ -796,12 +815,13 @@ public class Replicator implements ThreadId.OnError {
 
                         @Override
                         public void run(final Status status) {
-                            onHeartbeatReturned(Replicator.this.id, status, request, getResponse(), monotonicSendTimeMs);
+                            onHeartbeatReturned(Replicator.this.id, status, request, getResponse(),
+                                    monotonicSendTimeMs);
                         }
                     };
                 }
                 this.heartbeatInFly = this.rpcService.appendEntries(this.options.getPeerId().getEndpoint(), request,
-                    this.options.getElectionTimeoutMs() / 2, heartbeatDone);
+                        this.options.getElectionTimeoutMs() / 2, heartbeatDone);
             } else {
                 // No entries and has empty data means a probe request.
                 // TODO(boyan) refactor, adds a new flag field?
@@ -816,27 +836,27 @@ public class Replicator implements ThreadId.OnError {
                 final int stateVersion = this.version;
                 final int seq = getAndIncrementReqSeq();
                 final Future<Message> rpcFuture = this.rpcService.appendEntries(this.options.getPeerId().getEndpoint(),
-                    request, -1, new RpcResponseClosureAdapter<AppendEntriesResponse>() {
+                        request, -1, new RpcResponseClosureAdapter<AppendEntriesResponse>() {
 
-                        @Override
-                        public void run(final Status status) {
-                            onRpcReturned(Replicator.this.id, RequestType.AppendEntries, status, request,
-                                getResponse(), seq, stateVersion, monotonicSendTimeMs);
-                        }
+                            @Override
+                            public void run(final Status status) {
+                                onRpcReturned(Replicator.this.id, RequestType.AppendEntries, status, request,
+                                        getResponse(), seq, stateVersion, monotonicSendTimeMs);
+                            }
 
-                    });
+                        });
 
                 addInflight(RequestType.AppendEntries, this.nextIndex, 0, 0, seq, rpcFuture);
             }
             LOG.debug("Node {} send HeartbeatRequest to {} term {} lastCommittedIndex {}", this.options.getNode()
-                .getNodeId(), this.options.getPeerId(), this.options.getTerm(), rb.getCommittedIndex());
+                    .getNodeId(), this.options.getPeerId(), this.options.getTerm(), rb.getCommittedIndex());
         } finally {
-                unlockId();
+            unlockId();
         }
     }
 
     boolean prepareEntry(final long nextSendingIndex, final int offset, final RaftOutter.EntryMeta.Builder emb,
-                         final RecyclableByteBufferList dateBuffer) {
+            final RecyclableByteBufferList dateBuffer) {
         if (dateBuffer.getCapacity() >= this.raftOptions.getMaxBodySize()) {
             return false;
         }
@@ -855,7 +875,7 @@ public class Replicator implements ThreadId.OnError {
             fillMetaPeers(emb, entry);
         } else {
             Requires.requireTrue(entry.getType() != EnumOutter.EntryType.ENTRY_TYPE_CONFIGURATION,
-                "Empty peers but is ENTRY_TYPE_CONFIGURATION type at logIndex=%d", logIndex);
+                    "Empty peers but is ENTRY_TYPE_CONFIGURATION type at logIndex=%d", logIndex);
         }
         final int remaining = entry.getData() != null ? entry.getData().remaining() : 0;
         emb.setDataLen(remaining);
@@ -914,7 +934,8 @@ public class Replicator implements ThreadId.OnError {
         r.id = new ThreadId(r, r);
         r.id.lock();
         notifyReplicatorStatusListener(r, ReplicatorEvent.CREATED);
-        LOG.info("Replicator [group: {}, peer: {}, type: {}] is started", r.options.getGroupId(), r.options.getPeerId(), r.options.getReplicatorType());
+        LOG.info("Replicator [group: {}, peer: {}, type: {}] is started", r.options.getGroupId(), r.options.getPeerId(),
+                r.options.getReplicatorType());
         r.catchUpClosure = null;
         r.lastRpcSendTimestamp = Utils.monotonicMs();
         r.startHeartbeatTimer(Utils.nowMs());
@@ -924,11 +945,12 @@ public class Replicator implements ThreadId.OnError {
     }
 
     private String getReplicatorMetricName(final ReplicatorOptions opts) {
-        return "replicator-" + opts.getNode().getGroupId() + "/" + opts.getPeerId();
+        return "replicator-" + opts.getNode().getGroupId() + "/" + opts.getPeerId().getIp();
     }
 
-    public static void waitForCaughtUp(final String groupId, final ThreadId id, final long maxMargin, final long dueTime,
-                                       final CatchUpClosure done) {
+    public static void waitForCaughtUp(final String groupId, final ThreadId id, final long maxMargin,
+            final long dueTime,
+            final CatchUpClosure done) {
         final Replicator r = (Replicator) id.lock();
 
         if (r == null) {
@@ -937,14 +959,15 @@ public class Replicator implements ThreadId.OnError {
         }
         try {
             if (r.catchUpClosure != null) {
-                LOG.error("Previous wait_for_caught_up is not over, peer: {}, group id: {}", r.options.getPeerId(), r.options.getGroupId());
+                LOG.error("Previous wait_for_caught_up is not over, peer: {}, group id: {}", r.options.getPeerId(),
+                        r.options.getGroupId());
                 ThreadPoolsFactory.runClosureInThread(groupId, done, new Status(RaftError.EINVAL, "Duplicated call"));
                 return;
             }
             done.setMaxMargin(maxMargin);
             if (dueTime > 0) {
                 done.setTimer(r.timerManager.schedule(() -> onCatchUpTimedOut(id), dueTime - Utils.nowMs(),
-                    TimeUnit.MILLISECONDS));
+                        TimeUnit.MILLISECONDS));
             }
             r.catchUpClosure = done;
         } finally {
@@ -990,24 +1013,24 @@ public class Replicator implements ThreadId.OnError {
 
     static boolean continueSending(final ThreadId id, final int errCode) {
         if (id == null) {
-            //It was destroyed already
+            // It was destroyed already
             return true;
         }
         final Replicator r = (Replicator) id.lock();
         if (r == null) {
             return false;
         }
-        
+
         if (errCode == RaftError.ETIMEDOUT.getNumber()) {
             r.blockTimer = null;
             // Send empty entries after block timeout to check the correct
-            // _next_index otherwise the replicator is likely waits in            executor.shutdown();
+            // _next_index otherwise the replicator is likely waits in executor.shutdown();
             // _wait_more_entries and no further logs would be replicated even if the
             // last_index of this followers is less than |next_index - 1|
             r.sendProbeRequest();
         } else if (errCode != RaftError.ESTOP.getNumber()) {
-        	// Only reset waitId before sending entries, fixed #842, #838
-        	r.waitId = -1;
+            // Only reset waitId before sending entries, fixed #842, #838
+            r.waitId = -1;
             // id is unlock in _send_entries
             r.sendEntries();
         } else {
@@ -1027,7 +1050,7 @@ public class Replicator implements ThreadId.OnError {
         // each individual error (e.g. we don't need check every
         // heartbeat_timeout_ms whether a dead follower has come back), but it's just
         // fine now.
-        if(this.blockTimer != null) {
+        if (this.blockTimer != null) {
             // already in blocking state,return immediately.
             unlockId();
             return;
@@ -1037,7 +1060,7 @@ public class Replicator implements ThreadId.OnError {
         try {
             LOG.debug("Blocking {} for {} ms", this.options.getPeerId(), this.options.getDynamicHeartBeatTimeoutMs());
             this.blockTimer = this.timerManager.schedule(() -> onBlockTimeout(this.id), dueTime - Utils.nowMs(),
-                TimeUnit.MILLISECONDS);
+                    TimeUnit.MILLISECONDS);
             this.statInfo.runningState = RunningState.BLOCKING;
             unlockId();
         } catch (final Exception e) {
@@ -1111,7 +1134,7 @@ public class Replicator implements ThreadId.OnError {
         }
         if (code != RaftError.ETIMEDOUT.getNumber()) {
             if (this.nextIndex - 1 + this.catchUpClosure.getMaxMargin() < this.options.getLogManager()
-                .getLastLogIndex()) {
+                    .getLastLogIndex()) {
                 return;
             }
             if (this.catchUpClosure.isErrorWasSet()) {
@@ -1154,7 +1177,7 @@ public class Replicator implements ThreadId.OnError {
         // Unregister replicator metric set
         if (this.nodeMetrics.isEnabled()) {
             this.nodeMetrics.getMetricRegistry() //
-                .removeMatching(MetricFilter.startsWith(this.metricName));
+                    .removeMatching(MetricFilter.startsWith(this.metricName));
         }
         setState(State.Destroyed);
         notifyReplicatorStatusListener((Replicator) savedId.getData(), ReplicatorEvent.DESTROYED);
@@ -1170,7 +1193,7 @@ public class Replicator implements ThreadId.OnError {
     }
 
     static void onHeartbeatReturned(final ThreadId id, final Status status, final AppendEntriesRequest request,
-                                    final AppendEntriesResponse response, final long rpcSendTime) {
+            final AppendEntriesResponse response, final long rpcSendTime) {
         if (id == null) {
             // replicator already was destroyed.
             return;
@@ -1186,27 +1209,28 @@ public class Replicator implements ThreadId.OnError {
             StringBuilder sb = null;
             if (isLogDebugEnabled) {
                 sb = new StringBuilder("Node ") //
-                    .append(r.options.getGroupId()) //
-                    .append(':') //
-                    .append(r.options.getServerId()) //
-                    .append(" received HeartbeatResponse from ") //
-                    .append(r.options.getPeerId()) //
-                    .append(" prevLogIndex=") //
-                    .append(request.getPrevLogIndex()) //
-                    .append(" prevLogTerm=") //
-                    .append(request.getPrevLogTerm());
+                        .append(r.options.getGroupId()) //
+                        .append(':') //
+                        .append(r.options.getServerId()) //
+                        .append(" received HeartbeatResponse from ") //
+                        .append(r.options.getPeerId()) //
+                        .append(" prevLogIndex=") //
+                        .append(request.getPrevLogIndex()) //
+                        .append(" prevLogTerm=") //
+                        .append(request.getPrevLogTerm());
             }
             if (!status.isOk()) {
                 if (isLogDebugEnabled) {
                     sb.append(" fail, sleep, status=") //
-                        .append(status);
+                            .append(status);
                     LOG.debug(sb.toString());
                 }
                 r.setState(State.Probe);
                 notifyReplicatorStatusListener(r, ReplicatorEvent.ERROR, status);
                 if ((r.consecutiveErrorTimes++) % 10 == 0) {
-                    LOG.warn("Fail to issue RPC to {}, consecutiveErrorTimes={}, error={}, groupId={}", r.options.getPeerId(),
-                        r.consecutiveErrorTimes, status, r.options.getGroupId());
+                    LOG.warn("Fail to issue RPC to {}, consecutiveErrorTimes={}, error={}, groupId={}",
+                            r.options.getPeerId(),
+                            r.consecutiveErrorTimes, status, r.options.getGroupId());
                 }
                 r.startHeartbeatTimer(startTimeMs);
                 return;
@@ -1215,27 +1239,29 @@ public class Replicator implements ThreadId.OnError {
             if (response.getTerm() > r.options.getTerm()) {
                 if (isLogDebugEnabled) {
                     sb.append(" fail, greater term ") //
-                        .append(response.getTerm()) //
-                        .append(" expect term ") //
-                        .append(r.options.getTerm());
+                            .append(response.getTerm()) //
+                            .append(" expect term ") //
+                            .append(r.options.getTerm());
                     LOG.debug(sb.toString());
                 }
                 final NodeImpl node = r.options.getNode();
                 r.notifyOnCaughtUp(RaftError.EPERM.getNumber(), true);
                 r.destroy();
                 node.increaseTermTo(response.getTerm(), new Status(RaftError.EHIGHERTERMRESPONSE,
-                    "Leader receives higher term heartbeat_response from peer:%s, group:%s", r.options.getPeerId(), r.options.getGroupId()));
+                        "Leader receives higher term heartbeat_response from peer:%s, group:%s", r.options.getPeerId(),
+                        r.options.getGroupId()));
                 return;
             }
             if (!response.getSuccess() && response.hasLastLogIndex()) {
                 if (isLogDebugEnabled) {
                     sb.append(" fail, response term ") //
-                        .append(response.getTerm()) //
-                        .append(" lastLogIndex ") //
-                        .append(response.getLastLogIndex());
+                            .append(response.getTerm()) //
+                            .append(" lastLogIndex ") //
+                            .append(response.getLastLogIndex());
                     LOG.debug(sb.toString());
                 }
-                LOG.warn("Heartbeat to peer {} failure, try to send a probe request, groupId={}.", r.options.getPeerId(), r.options.getGroupId());
+                LOG.warn("Heartbeat to peer {} failure, try to send a probe request, groupId={}.",
+                        r.options.getPeerId(), r.options.getGroupId());
                 doUnlock = false;
                 r.sendProbeRequest();
                 r.startHeartbeatTimer(startTimeMs);
@@ -1257,7 +1283,7 @@ public class Replicator implements ThreadId.OnError {
 
     @SuppressWarnings("ContinueOrBreakFromFinallyBlock")
     static void onRpcReturned(final ThreadId id, final RequestType reqType, final Status status, final Message request,
-                              final Message response, final int seq, final int stateVersion, final long rpcSendTime) {
+            final Message response, final int seq, final int stateVersion, final long rpcSendTime) {
         if (id == null) {
             return;
         }
@@ -1269,8 +1295,8 @@ public class Replicator implements ThreadId.OnError {
 
         if (stateVersion != r.version) {
             LOG.debug(
-                "Replicator {} ignored old version response {}, current version is {}, request is {}\n, and response is {}\n, status is {}.",
-                r, stateVersion, r.version, request, response, status);
+                    "Replicator {} ignored old version response {}, current version is {}, request is {}\n, and response is {}\n, status is {}.",
+                    r, stateVersion, r.version, request, response, status);
             id.unlock();
             return;
         }
@@ -1280,7 +1306,7 @@ public class Replicator implements ThreadId.OnError {
 
         if (holdingQueue.size() > r.raftOptions.getMaxReplicatorInflightMsgs()) {
             LOG.warn("Too many pending responses {} for replicator {}, maxReplicatorInflightMsgs={}",
-                holdingQueue.size(), r, r.raftOptions.getMaxReplicatorInflightMsgs());
+                    holdingQueue.size(), r, r.raftOptions.getMaxReplicatorInflightMsgs());
             r.resetInflights();
             r.setState(State.Probe);
             r.sendProbeRequest();
@@ -1293,8 +1319,8 @@ public class Replicator implements ThreadId.OnError {
         StringBuilder sb = null;
         if (isLogDebugEnabled) {
             sb = new StringBuilder("Replicator ") //
-                .append(r) //
-                .append(" is processing RPC responses, ");
+                    .append(r) //
+                    .append(" is processing RPC responses, ");
         }
         try {
             int processed = 0;
@@ -1306,8 +1332,8 @@ public class Replicator implements ThreadId.OnError {
                     if (processed > 0) {
                         if (isLogDebugEnabled) {
                             sb.append("has processed ") //
-                                .append(processed) //
-                                .append(" responses, ");
+                                    .append(processed) //
+                                    .append(" responses, ");
                         }
                         break;
                     } else {
@@ -1324,16 +1350,16 @@ public class Replicator implements ThreadId.OnError {
                     // The previous in-flight requests were cleared.
                     if (isLogDebugEnabled) {
                         sb.append("ignore response because request not found: ") //
-                            .append(queuedPipelinedResponse) //
-                            .append(",\n");
+                                .append(queuedPipelinedResponse) //
+                                .append(",\n");
                     }
                     continue;
                 }
                 if (inflight.seq != queuedPipelinedResponse.seq) {
                     // reset state
                     LOG.warn(
-                        "Replicator {} response sequence out of order, expect {}, but it is {}, reset state to try again.",
-                        r, inflight.seq, queuedPipelinedResponse.seq);
+                            "Replicator {} response sequence out of order, expect {}, but it is {}, reset state to try again.",
+                            r, inflight.seq, queuedPipelinedResponse.seq);
                     r.resetInflights();
                     r.setState(State.Probe);
                     continueSendEntries = false;
@@ -1344,13 +1370,14 @@ public class Replicator implements ThreadId.OnError {
                     switch (queuedPipelinedResponse.requestType) {
                         case AppendEntries:
                             continueSendEntries = onAppendEntriesReturned(id, inflight, queuedPipelinedResponse.status,
-                                (AppendEntriesRequest) queuedPipelinedResponse.request,
-                                (AppendEntriesResponse) queuedPipelinedResponse.response, rpcSendTime, startTimeMs, r);
+                                    (AppendEntriesRequest) queuedPipelinedResponse.request,
+                                    (AppendEntriesResponse) queuedPipelinedResponse.response, rpcSendTime, startTimeMs,
+                                    r);
                             break;
                         case Snapshot:
                             continueSendEntries = onInstallSnapshotReturned(id, r, queuedPipelinedResponse.status,
-                                (InstallSnapshotRequest) queuedPipelinedResponse.request,
-                                (InstallSnapshotResponse) queuedPipelinedResponse.response);
+                                    (InstallSnapshotRequest) queuedPipelinedResponse.request,
+                                    (InstallSnapshotResponse) queuedPipelinedResponse.response);
                             break;
                     }
                 } finally {
@@ -1358,7 +1385,8 @@ public class Replicator implements ThreadId.OnError {
                         // Success, increase the response sequence.
                         r.getAndIncrementRequiredNextSeq();
                     } else {
-                        // The id is already unlocked in onAppendEntriesReturned/onInstallSnapshotReturned, we SHOULD break out.
+                        // The id is already unlocked in
+                        // onAppendEntriesReturned/onInstallSnapshotReturned, we SHOULD break out.
                         break;
                     }
                 }
@@ -1366,7 +1394,7 @@ public class Replicator implements ThreadId.OnError {
         } finally {
             if (isLogDebugEnabled) {
                 sb.append("after processed, continue to send entries: ") //
-                    .append(continueSendEntries);
+                        .append(continueSendEntries);
                 LOG.debug(sb.toString());
             }
             if (continueSendEntries) {
@@ -1389,13 +1417,13 @@ public class Replicator implements ThreadId.OnError {
     }
 
     private static boolean onAppendEntriesReturned(final ThreadId id, final Inflight inflight, final Status status,
-                                                   final AppendEntriesRequest request,
-                                                   final AppendEntriesResponse response, final long rpcSendTime,
-                                                   final long startTimeMs, final Replicator r) {
+            final AppendEntriesRequest request,
+            final AppendEntriesResponse response, final long rpcSendTime,
+            final long startTimeMs, final Replicator r) {
         if (inflight.startIndex != request.getPrevLogIndex() + 1) {
             LOG.warn(
-                "Replicator {} received invalid AppendEntriesResponse, in-flight startIndex={}, request prevLogIndex={}, reset the replicator state and probe again.",
-                r, inflight.startIndex, request.getPrevLogIndex());
+                    "Replicator {} received invalid AppendEntriesResponse, in-flight startIndex={}, request prevLogIndex={}, reset the replicator state and probe again.",
+                    r, inflight.startIndex, request.getPrevLogIndex());
             r.resetInflights();
             r.setState(State.Probe);
             // unlock id in sendEmptyEntries
@@ -1407,24 +1435,24 @@ public class Replicator implements ThreadId.OnError {
             r.nodeMetrics.recordLatency("replicate-entries", Utils.monotonicMs() - rpcSendTime);
             r.nodeMetrics.recordSize("replicate-entries-count", request.getEntriesCount());
             r.nodeMetrics.recordSize("replicate-entries-bytes", request.getData() != null ? request.getData().size()
-                : 0);
+                    : 0);
         }
 
         final boolean isLogDebugEnabled = LOG.isDebugEnabled();
         StringBuilder sb = null;
         if (isLogDebugEnabled) {
             sb = new StringBuilder("Node ") //
-                .append(r.options.getGroupId()) //
-                .append(':') //
-                .append(r.options.getServerId()) //
-                .append(" received AppendEntriesResponse from ") //
-                .append(r.options.getPeerId()) //
-                .append(" prevLogIndex=") //
-                .append(request.getPrevLogIndex()) //
-                .append(" prevLogTerm=") //
-                .append(request.getPrevLogTerm()) //
-                .append(" count=") //
-                .append(request.getEntriesCount());
+                    .append(r.options.getGroupId()) //
+                    .append(':') //
+                    .append(r.options.getServerId()) //
+                    .append(" received AppendEntriesResponse from ") //
+                    .append(r.options.getPeerId()) //
+                    .append(" prevLogIndex=") //
+                    .append(request.getPrevLogIndex()) //
+                    .append(" prevLogTerm=") //
+                    .append(request.getPrevLogTerm()) //
+                    .append(" count=") //
+                    .append(request.getEntriesCount());
         }
         if (!status.isOk()) {
             // If the follower crashes, any RPC to the follower fails immediately,
@@ -1433,13 +1461,14 @@ public class Replicator implements ThreadId.OnError {
             // dummy_id is unlock in block
             if (isLogDebugEnabled) {
                 sb.append(" fail, sleep, status=") //
-                    .append(status);
+                        .append(status);
                 LOG.debug(sb.toString());
             }
             notifyReplicatorStatusListener(r, ReplicatorEvent.ERROR, status);
             if ((r.consecutiveErrorTimes++) % 10 == 0) {
-                LOG.warn("Fail to issue RPC to {}, consecutiveErrorTimes={}, error={}, groupId={}", r.options.getPeerId(),
-                    r.consecutiveErrorTimes, status, r.options.getGroupId());
+                LOG.warn("Fail to issue RPC to {}, consecutiveErrorTimes={}, error={}, groupId={}",
+                        r.options.getPeerId(),
+                        r.consecutiveErrorTimes, status, r.options.getGroupId());
             }
             r.resetInflights();
             r.setState(State.Probe);
@@ -1449,38 +1478,39 @@ public class Replicator implements ThreadId.OnError {
         }
         r.consecutiveErrorTimes = 0;
         if (!response.getSuccess()) {
-             // Target node is is busy, sleep for a while.
-            if(response.getErrorResponse().getErrorCode() == RaftError.EBUSY.getNumber()) {
-              if (isLogDebugEnabled) {
-                sb.append(" is busy, sleep, errorMsg='") //
-                    .append(response.getErrorResponse().getErrorMsg()).append("'");
-                LOG.debug(sb.toString());
-              }
-              r.resetInflights();
-              r.setState(State.Probe);
-              // unlock in in block
-              r.block(startTimeMs, status.getCode());
-              return false;
+            // Target node is is busy, sleep for a while.
+            if (response.getErrorResponse().getErrorCode() == RaftError.EBUSY.getNumber()) {
+                if (isLogDebugEnabled) {
+                    sb.append(" is busy, sleep, errorMsg='") //
+                            .append(response.getErrorResponse().getErrorMsg()).append("'");
+                    LOG.debug(sb.toString());
+                }
+                r.resetInflights();
+                r.setState(State.Probe);
+                // unlock in in block
+                r.block(startTimeMs, status.getCode());
+                return false;
             }
 
             if (response.getTerm() > r.options.getTerm()) {
                 if (isLogDebugEnabled) {
                     sb.append(" fail, greater term ") //
-                        .append(response.getTerm()) //
-                        .append(" expect term ") //
-                        .append(r.options.getTerm());
+                            .append(response.getTerm()) //
+                            .append(" expect term ") //
+                            .append(r.options.getTerm());
                     LOG.debug(sb.toString());
                 }
                 final NodeImpl node = r.options.getNode();
                 r.notifyOnCaughtUp(RaftError.EPERM.getNumber(), true);
                 r.destroy();
                 node.increaseTermTo(response.getTerm(), new Status(RaftError.EHIGHERTERMRESPONSE,
-                    "Leader receives higher term heartbeat_response from peer:%s, group:%s", r.options.getPeerId(), r.options.getGroupId()));
+                        "Leader receives higher term heartbeat_response from peer:%s, group:%s", r.options.getPeerId(),
+                        r.options.getGroupId()));
                 return false;
             }
             if (isLogDebugEnabled) {
                 sb.append(" fail, find nextIndex remote lastLogIndex ").append(response.getLastLogIndex())
-                    .append(" local nextIndex ").append(r.nextIndex);
+                        .append(" local nextIndex ").append(r.nextIndex);
                 LOG.debug(sb.toString());
             }
             if (rpcSendTime > r.lastRpcSendTimestamp) {
@@ -1500,8 +1530,9 @@ public class Replicator implements ThreadId.OnError {
                     LOG.debug("logIndex={} dismatch", r.nextIndex);
                     r.nextIndex--;
                 } else {
-                    LOG.error("Peer={} declares that log at index=0 doesn't match, which is not supposed to happen, groupId={}",
-                        r.options.getPeerId(), r.options.getGroupId());
+                    LOG.error(
+                            "Peer={} declares that log at index=0 doesn't match, which is not supposed to happen, groupId={}",
+                            r.options.getPeerId(), r.options.getGroupId());
                 }
             }
             // dummy_id is unlock in _send_heartbeat
@@ -1532,7 +1563,7 @@ public class Replicator implements ThreadId.OnError {
             }
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Replicated logs in [{}, {}] to peer {}", r.nextIndex, r.nextIndex + entriesSize - 1,
-                    r.options.getPeerId());
+                        r.options.getPeerId());
             }
         }
 
@@ -1548,7 +1579,8 @@ public class Replicator implements ThreadId.OnError {
         return true;
     }
 
-    private boolean fillCommonFields(final AppendEntriesRequest.Builder rb, long prevLogIndex, final boolean isHeartbeat) {
+    private boolean fillCommonFields(final AppendEntriesRequest.Builder rb, long prevLogIndex,
+            final boolean isHeartbeat) {
         final long prevLogTerm = this.options.getLogManager().getTerm(prevLogIndex);
         if (prevLogTerm == 0 && prevLogIndex != 0) {
             if (!isHeartbeat) {
@@ -1581,7 +1613,7 @@ public class Replicator implements ThreadId.OnError {
                 return;
             }
             this.waitId = this.options.getLogManager().wait(nextWaitIndex - 1,
-                (arg, errorCode) -> continueSending((ThreadId) arg, errorCode), this.id);
+                    (arg, errorCode) -> continueSending((ThreadId) arg, errorCode), this.id);
             this.statInfo.runningState = RunningState.IDLE;
         } finally {
             unlockId();
@@ -1618,7 +1650,8 @@ public class Replicator implements ThreadId.OnError {
     }
 
     /**
-     * Send log entries to follower, returns true when success, otherwise false and unlock the id.
+     * Send log entries to follower, returns true when success, otherwise false and
+     * unlock the id.
      *
      * @param nextSendingIndex next sending index
      * @return send result.
@@ -1667,10 +1700,10 @@ public class Replicator implements ThreadId.OnError {
         final AppendEntriesRequest request = rb.build();
         if (LOG.isDebugEnabled()) {
             LOG.debug(
-                "Node {} send AppendEntriesRequest to {} term {} lastCommittedIndex {} prevLogIndex {} prevLogTerm {} logIndex {} count {}",
-                this.options.getNode().getNodeId(), this.options.getPeerId(), this.options.getTerm(),
-                request.getCommittedIndex(), request.getPrevLogIndex(), request.getPrevLogTerm(), nextSendingIndex,
-                request.getEntriesCount());
+                    "Node {} send AppendEntriesRequest to {} term {} lastCommittedIndex {} prevLogIndex {} prevLogTerm {} logIndex {} count {}",
+                    this.options.getNode().getNodeId(), this.options.getPeerId(), this.options.getTerm(),
+                    request.getCommittedIndex(), request.getPrevLogIndex(), request.getPrevLogTerm(), nextSendingIndex,
+                    request.getEntriesCount());
         }
         this.statInfo.runningState = RunningState.APPENDING_ENTRIES;
         this.statInfo.firstLogIndex = rb.getPrevLogIndex() + 1;
@@ -1685,21 +1718,21 @@ public class Replicator implements ThreadId.OnError {
         Future<Message> rpcFuture = null;
         try {
             rpcFuture = this.rpcService.appendEntries(this.options.getPeerId().getEndpoint(), request, -1,
-                new RpcResponseClosureAdapter<AppendEntriesResponse>() {
+                    new RpcResponseClosureAdapter<AppendEntriesResponse>() {
 
-                    @Override
-                    public void run(final Status status) {
-                        RecycleUtil.recycle(recyclable); // TODO: recycle on send success, not response received.
-                        onRpcReturned(Replicator.this.id, RequestType.AppendEntries, status, request, getResponse(),
-                            seq, v, monotonicSendTimeMs);
-                    }
-                });
+                        @Override
+                        public void run(final Status status) {
+                            RecycleUtil.recycle(recyclable); // TODO: recycle on send success, not response received.
+                            onRpcReturned(Replicator.this.id, RequestType.AppendEntries, status, request, getResponse(),
+                                    seq, v, monotonicSendTimeMs);
+                        }
+                    });
         } catch (final Throwable t) {
             RecycleUtil.recycle(recyclable);
             ThrowUtil.throwException(t);
         }
         addInflight(RequestType.AppendEntries, nextSendingIndex, request.getEntriesCount(), request.getData().size(),
-            seq, rpcFuture);
+                seq, rpcFuture);
 
         return true;
     }
@@ -1710,7 +1743,7 @@ public class Replicator implements ThreadId.OnError {
             RpcUtils.runClosureInThread(closure, new Status(RaftError.EHOSTDOWN, "Peer %s is not connected", id));
             return;
         }
-        //id unlock in send empty entries.
+        // id unlock in send empty entries.
         r.sendEmptyEntries(true, closure);
     }
 
@@ -1756,24 +1789,24 @@ public class Replicator implements ThreadId.OnError {
     }
 
     private Future<Message> timeoutNow(final TimeoutNowRequest.Builder rb, final boolean stopAfterFinish,
-                                       final int timeoutMs) {
+            final int timeoutMs) {
         final TimeoutNowRequest request = rb.build();
         return this.rpcService.timeoutNow(this.options.getPeerId().getEndpoint(), request, timeoutMs,
-            new RpcResponseClosureAdapter<TimeoutNowResponse>() {
+                new RpcResponseClosureAdapter<TimeoutNowResponse>() {
 
-                @Override
-                public void run(final Status status) {
-                    if (Replicator.this.id != null) {
-                        onTimeoutNowReturned(Replicator.this.id, status, request, getResponse(), stopAfterFinish);
+                    @Override
+                    public void run(final Status status) {
+                        if (Replicator.this.id != null) {
+                            onTimeoutNowReturned(Replicator.this.id, status, request, getResponse(), stopAfterFinish);
+                        }
                     }
-                }
 
-            });
+                });
     }
 
     @SuppressWarnings("unused")
     static void onTimeoutNowReturned(final ThreadId id, final Status status, final TimeoutNowRequest request,
-                                     final TimeoutNowResponse response, final boolean stopAfterFinish) {
+            final TimeoutNowResponse response, final boolean stopAfterFinish) {
         final Replicator r = (Replicator) id.lock();
         if (r == null) {
             return;
@@ -1783,9 +1816,9 @@ public class Replicator implements ThreadId.OnError {
         StringBuilder sb = null;
         if (isLogDebugEnabled) {
             sb = new StringBuilder("Node "). //
-                append(r.options.getGroupId()).append(":").append(r.options.getServerId()). //
-                append(" received TimeoutNowResponse from "). //
-                append(r.options.getPeerId());
+                    append(r.options.getGroupId()).append(":").append(r.options.getServerId()). //
+                    append(" received TimeoutNowResponse from "). //
+                    append(r.options.getPeerId());
         }
         if (!status.isOk()) {
             if (isLogDebugEnabled) {
@@ -1810,7 +1843,8 @@ public class Replicator implements ThreadId.OnError {
             r.notifyOnCaughtUp(RaftError.EPERM.getNumber(), true);
             r.destroy();
             node.increaseTermTo(response.getTerm(), new Status(RaftError.EHIGHERTERMRESPONSE,
-                "Leader receives higher term timeout_now_response from peer:%s, group:%s", r.options.getPeerId(), r.options.getGroupId()));
+                    "Leader receives higher term timeout_now_response from peer:%s, group:%s", r.options.getPeerId(),
+                    r.options.getGroupId()));
             return;
         }
         if (stopAfterFinish) {
